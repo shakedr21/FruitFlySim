@@ -34,6 +34,10 @@ class Bird(GameObject):
     def right(self) -> float:
         return float(self._location[0] + self._dimensions[0])
 
+    @property
+    def jump_ready(self) -> bool:
+        return self._jump_timeout_timer.status()
+
     def attempt_jump(self):
         if self._jump_timeout_timer.status():
             self._speed_per_turn = make_vector(self._speed_per_turn[0], -Bird.JUMP_BOOST_SCREENS_PER_TURN)

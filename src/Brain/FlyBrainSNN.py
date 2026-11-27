@@ -22,34 +22,52 @@ class FlyBrainSNN(nn.Module):
         spike_grad = surrogate.fast_sigmoid(slope=25)
         self.lif = snn.Leaky(beta=beta, spike_grad=spike_grad, init_hidden=False)
 
-    def forward(self, input_currents: torch.Tensor, steps: int = 16):
+    def forward(
+        self,
+        input_currents: torch.Tensor,
+        steps: int = 16,
+        state: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         """
-        input_currents: Tensor of shape (80,) containing Gaussian currents for the inputs
+        input_currents: Tensor of shape (batch_size, 80) or (80,) containing Gaussian currents for the inputs
         steps: Number of 1ms time steps per game frame
         """
+        is_unbatched = input_currents.ndim == 1
+        if is_unbatched:
+            input_currents = input_currents.unsqueeze(0)
+
+        batch_size = input_currents.shape[0]
         device = input_currents.device
 
         # Enforce biological connectivity (non-existent edges remain zero)
-        effective_W = self.weights * self.mask
+        effective_W_t = (self.weights * self.mask).t()
 
-        # Initialize membrane potentials and spike states
-        mem = torch.zeros(self.N, device=device)
-        spk = torch.zeros(self.N, device=device)
+        # Preserve both membrane and spike state across game frames.
+        if state is None:
+            spk = torch.zeros(batch_size, self.N, device=device)
+            mem = torch.zeros(batch_size, self.N, device=device)
+        else:
+            spk, mem = state
 
-        total_gf_spikes = torch.tensor(0.0, device=device)
+        total_gf_spikes = torch.zeros(batch_size, device=device)
 
         for t in range(steps):
             # 1. Inject Gaussian input current into the 80 Calyx input neurons
-            I_ext = torch.zeros(self.N, device=device)
-            I_ext[self.input_idx] = input_currents
+            I_ext = torch.zeros(batch_size, self.N, device=device)
+            I_ext[:, self.input_idx] = input_currents
 
-            # 2. Recurrent current from previous step + external input
-            I_syn = torch.matmul(effective_W, spk) + I_ext
+            # 2. Recurrent current from previous step + external input (spk @ W^T)
+            I_syn = torch.matmul(spk, effective_W_t) + I_ext
 
             # 3. Update LIF neuron membrane potential and generate spikes
             spk, mem = self.lif(I_syn, mem)
 
             # 4. Tally spikes from Left and Right Giant Fibers
-            total_gf_spikes = total_gf_spikes + spk[self.output_idx].sum()
+            total_gf_spikes += spk[:, self.output_idx].sum(dim=1)
 
-        return total_gf_spikes
+        if is_unbatched:
+            total_gf_spikes = total_gf_spikes.squeeze(0)
+        return total_gf_spikes, (spk, mem)
+
+
+BatchedFlyBrainSNN = FlyBrainSNN
